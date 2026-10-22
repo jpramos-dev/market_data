@@ -1,0 +1,21 @@
+# segredos
+.env
+
+# extensão Local History do VS Code
+.lh/
+.lhignore
+
+# ambiente e cache
+.venv/
+__pycache__/
+*.pyc
+
+# gerados pelo Airflow
+logs/
+config/
+
+# backups
+backup_*.sql
+
+# editor
+.vscode/
