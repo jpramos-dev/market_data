@@ -9,6 +9,7 @@ Requires:
 """
 
 import logging
+import os
 from datetime import datetime, timedelta
 
 import pandas as pd
@@ -196,6 +197,7 @@ dag = DAG(
     default_args=default_args,
     description="Daily ETL: BCB macro indicators and B3 quotes (Brapi) into PostgreSQL",
     schedule=timedelta(days=1),
+    template_searchpath=[os.path.join(os.path.dirname(__file__), "sql")],
 )
 
 fetch_indicators_task = PythonOperator(
@@ -251,6 +253,14 @@ insert_stocks_task = PythonOperator(
     dag=dag,
 )
 
-# Extract in parallel, make sure the tables exist, then load in parallel
+create_views_task = SQLExecuteQueryOperator(
+    task_id="create_views",
+    conn_id=POSTGRES_CONN_ID,
+    sql="vw_market_daily.sql",
+    dag=dag,
+)
+
+# Extract in parallel, make sure the tables exist, load in parallel, then build the views
 [fetch_indicators_task, fetch_stocks_task] >> create_table_task
 create_table_task >> [insert_indicators_task, insert_stocks_task]
+[insert_indicators_task, insert_stocks_task] >> create_views_task
