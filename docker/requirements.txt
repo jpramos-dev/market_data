@@ -1,0 +1,5 @@
+# Versions are pinned by the Airflow constraints file (see Dockerfile)
+apache-airflow-providers-common-sql
+apache-airflow-providers-postgres
+pandas
+requests
