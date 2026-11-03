@@ -1,7 +1,7 @@
 """Market data pipeline.
 
 Collects Brazilian macro indicators (Selic, IPCA, USD/BRL) from the Central Bank
-SGS API and B3 stock quotes from Brapi, and loads both into PostgreSQL.
+SGS API and B3 daily stock prices from Brapi, and loads both into PostgreSQL.
 
 Requires:
     - Airflow connection ``market_data_postgres``
@@ -10,7 +10,7 @@ Requires:
 
 import logging
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import requests
@@ -19,6 +19,8 @@ from airflow.operators.python import PythonOperator
 from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from airflow.sdk import Variable
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 log = logging.getLogger(__name__)
 
@@ -33,15 +35,38 @@ INDICATORS = {
 
 STOCKS = ["WEGE3", "PETR4", "ITUB4", "BPAC11", "CMIG4"]
 
+# Rolling window refetched on every run: the first run backfills history and later runs heal gaps
+STOCKS_HISTORY_RANGE = "3mo"
+
+
+def build_session():
+    """Return a requests session that retries transient failures with exponential backoff."""
+    retry = Retry(
+        total=3,
+        backoff_factor=2,
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=("GET",),
+        raise_on_status=False,  # hand the last response back so callers can log its status
+    )
+    session = requests.Session()
+    session.mount("https://", HTTPAdapter(max_retries=retry))
+    return session
+
 
 def get_bcb_indicators_data(num_records, ti):
     """Fetch the latest `num_records` values of each BCB series and push them to XCom."""
     all_records = []
+    session = build_session()
 
     for indicator_name, code in INDICATORS.items():
         url = f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{code}/dados/ultimos/{num_records}?formato=json"
 
-        response = requests.get(url, timeout=30)
+        try:
+            response = session.get(url, timeout=(10, 60))
+        except requests.RequestException as exc:
+            log.warning("Failed to fetch %s: %s", indicator_name, exc)
+            continue
+
         log.info("Fetched %s: status %s", indicator_name, response.status_code)
 
         if response.status_code == 200:
@@ -69,71 +94,87 @@ def get_bcb_indicators_data(num_records, ti):
     df = df.dropna(subset=["date", "value"])
     df = df.drop_duplicates(subset=["indicator", "date"])
 
+    missing = sorted(set(INDICATORS) - set(df["indicator"]))
+    if missing:
+        log.warning("No data for: %s", ", ".join(missing))
+
     log.info("Collected %d indicator records", len(df))
     ti.xcom_push(key="indicators_data", value=df.to_dict("records"))
 
 
 def get_brapi_stocks_data(ti):
-    """Fetch the latest quote of each ticker from Brapi and push them to XCom."""
+    """Fetch the daily candles of each ticker from Brapi and push them to XCom."""
     all_records = []
 
     brapi_token = Variable.get("brapi_token")
     headers = {"Authorization": f"Bearer {brapi_token}"}
+    params = {"range": STOCKS_HISTORY_RANGE, "interval": "1d"}
+    session = build_session()
 
     for ticker in STOCKS:
         # Free plan allows a single ticker per request
         url = f"https://brapi.dev/api/quote/{ticker}"
 
-        response = requests.get(url, headers=headers, timeout=30)
+        try:
+            response = session.get(url, headers=headers, params=params, timeout=(10, 30))
+        except requests.RequestException as exc:
+            log.warning("Failed to fetch %s: %s", ticker, exc)
+            continue
+
         log.info("Fetched %s: status %s", ticker, response.status_code)
 
-        if response.status_code == 200:
-            results = response.json().get("results", [])
-
-            if not results:
-                log.warning("No results returned for %s", ticker)
-                continue
-
-            item = results[0]
-
-            # Fall back to today if the quote has no timestamp
-            market_time = item.get("regularMarketTime")
-            if isinstance(market_time, str) and len(market_time) >= 10:
-                trade_date = market_time[:10]
-            else:
-                trade_date = datetime.now().strftime("%Y-%m-%d")
-
-            all_records.append({
-                "symbol": item.get("symbol", ticker),
-                "trade_date": trade_date,
-                "price": item.get("regularMarketPrice"),
-                "change_percent": item.get("regularMarketChangePercent"),
-                "volume": item.get("regularMarketVolume"),
-            })
-        else:
+        if response.status_code != 200:
             log.warning(
                 "Failed to fetch %s: status %s - response: %s",
                 ticker,
                 response.status_code,
                 response.text[:300],
             )
+            continue
+
+        results = response.json().get("results", [])
+        if not results:
+            log.warning("No results returned for %s", ticker)
+            continue
+
+        candles = results[0].get("historicalDataPrice") or []
+        log.info("Received %d candles for %s", len(candles), ticker)
+
+        for candle in candles:
+            timestamp = candle.get("date")
+            if timestamp is None:
+                continue
+
+            # Brapi stamps each candle at midnight Brasilia time (03:00 UTC),
+            # so the UTC date is the trading date
+            trade_date = datetime.fromtimestamp(timestamp, tz=timezone.utc).date().isoformat()
+
+            all_records.append({
+                "symbol": results[0].get("symbol", ticker),
+                "trade_date": trade_date,
+                "open": candle.get("open"),
+                "high": candle.get("high"),
+                "low": candle.get("low"),
+                "close": candle.get("close"),
+                "adjusted_close": candle.get("adjustedClose"),
+                "volume": candle.get("volume"),
+            })
 
     df = pd.DataFrame(all_records)
 
     if df.empty:
         raise ValueError("No quotes returned by Brapi")
 
-    df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.strftime("%Y-%m-%d")
-    for col in ["price", "change_percent", "volume"]:
+    for col in ["open", "high", "low", "close", "adjusted_close", "volume"]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    df = df.dropna(subset=["price"])
-    df = df.drop_duplicates(subset=["symbol", "trade_date"])
+    df = df.dropna(subset=["close"])
+    df = df.drop_duplicates(subset=["symbol", "trade_date"], keep="last")
 
     # Postgres rejects NaN in BIGINT columns, so use None (NULL)
     df = df.astype(object).where(df.notna(), None)
 
-    log.info("Collected %d stock quotes", len(df))
+    log.info("Collected %d daily prices", len(df))
     ti.xcom_push(key="stocks_data", value=df.to_dict("records"))
 
 
@@ -157,31 +198,44 @@ def insert_indicators_data_into_postgres(ti):
 
 
 def insert_stocks_data_into_postgres(ti):
-    """Upsert the stock quotes pulled from XCom; reruns are idempotent thanks to ON CONFLICT."""
+    """Upsert the daily prices pulled from XCom; reruns are idempotent thanks to ON CONFLICT."""
     stocks_data = ti.xcom_pull(key="stocks_data", task_ids="fetch_stocks_data")
     if not stocks_data:
         raise ValueError("No stocks data found")
 
-    postgres_hook = PostgresHook(postgres_conn_id=POSTGRES_CONN_ID)
     insert_query = """
-    INSERT INTO stocks (symbol, trade_date, price, change_percent, volume)
-    VALUES (%s, %s, %s, %s, %s)
+    INSERT INTO stocks (symbol, trade_date, open, high, low, close, adjusted_close, volume)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
     ON CONFLICT (symbol, trade_date) DO UPDATE SET
-        price = EXCLUDED.price,
-        change_percent = EXCLUDED.change_percent,
+        open = EXCLUDED.open,
+        high = EXCLUDED.high,
+        low = EXCLUDED.low,
+        close = EXCLUDED.close,
+        adjusted_close = EXCLUDED.adjusted_close,
         volume = EXCLUDED.volume
     """
-    for record in stocks_data:
-        postgres_hook.run(
-            insert_query,
-            parameters=(
-                record["symbol"],
-                record["trade_date"],
-                record["price"],
-                record["change_percent"],
-                int(record["volume"]) if record["volume"] is not None else None,
-            ),
+    rows = [
+        (
+            record["symbol"],
+            record["trade_date"],
+            record["open"],
+            record["high"],
+            record["low"],
+            record["close"],
+            record["adjusted_close"],
+            int(record["volume"]) if record["volume"] is not None else None,
         )
+        for record in stocks_data
+    ]
+
+    # One connection and one transaction for the whole batch
+    postgres_hook = PostgresHook(postgres_conn_id=POSTGRES_CONN_ID)
+    conn = postgres_hook.get_conn()
+    try:
+        with conn, conn.cursor() as cursor:
+            cursor.executemany(insert_query, rows)
+    finally:
+        conn.close()
 
 
 default_args = {
@@ -195,8 +249,12 @@ default_args = {
 dag = DAG(
     "market_data_pipeline",
     default_args=default_args,
-    description="Daily ETL: BCB macro indicators and B3 quotes (Brapi) into PostgreSQL",
-    schedule=timedelta(days=1),
+    description="Daily ETL: BCB macro indicators and B3 daily prices (Brapi) into PostgreSQL",
+    # Weekdays at 21:00 UTC (18:00 in Brasilia), after the B3 session has closed
+    schedule="0 21 * * 1-5",
+    catchup=False,
+    max_active_runs=1,
+    tags=["finance", "b3", "bcb"],
     template_searchpath=[os.path.join(os.path.dirname(__file__), "sql")],
 )
 
@@ -231,8 +289,11 @@ create_table_task = SQLExecuteQueryOperator(
             id SERIAL PRIMARY KEY,
             symbol TEXT NOT NULL,
             trade_date DATE NOT NULL,
-            price NUMERIC,
-            change_percent NUMERIC,
+            open NUMERIC,
+            high NUMERIC,
+            low NUMERIC,
+            close NUMERIC NOT NULL,
+            adjusted_close NUMERIC,
             volume BIGINT,
             UNIQUE (symbol, trade_date)
         );
