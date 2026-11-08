@@ -53,54 +53,105 @@ def build_session():
     return session
 
 
-def get_bcb_indicators_data(num_records, ti):
-    """Fetch the latest `num_records` values of each BCB series and push them to XCom."""
+
+def get_bcb_indicators_data(history_months, ti):
+    """Fetch historical BCB indicators and push them to XCom."""
+
     all_records = []
     session = build_session()
 
+    end_date = datetime.now(timezone.utc).date()
+    start_date = (
+        pd.Timestamp(end_date) - pd.DateOffset(months=history_months)
+    ).date()
+
+    start_date_str = start_date.strftime("%d/%m/%Y")
+    end_date_str = end_date.strftime("%d/%m/%Y")
+
     for indicator_name, code in INDICATORS.items():
-        url = f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{code}/dados/ultimos/{num_records}?formato=json"
+
+        url = (
+            f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{code}/dados"
+        )
+
+        params = {
+            "formato": "json",
+            "dataInicial": start_date_str,
+            "dataFinal": end_date_str,
+        }
 
         try:
-            response = session.get(url, timeout=(10, 60))
+            response = session.get(
+                url,
+                params=params,
+                timeout=(10, 60),
+            )
+
         except requests.RequestException as exc:
             log.warning("Failed to fetch %s: %s", indicator_name, exc)
             continue
 
-        log.info("Fetched %s: status %s", indicator_name, response.status_code)
+        log.info(
+            "Fetched %s: status %s",
+            indicator_name,
+            response.status_code,
+        )
 
-        if response.status_code == 200:
-            data = response.json()
-            log.info("Received %d records for %s", len(data), indicator_name)
+        if response.status_code != 200:
+            log.warning(
+                "Failed to fetch %s: status %s",
+                indicator_name,
+                response.status_code,
+            )
+            continue
 
-            for item in data:
-                all_records.append({
-                    "indicator": indicator_name,
-                    "date": item["data"],
-                    "value": item["valor"],
-                })
-        else:
-            log.warning("Failed to fetch %s: status %s", indicator_name, response.status_code)
+        data = response.json()
+
+        log.info(
+            "Received %d records for %s",
+            len(data),
+            indicator_name,
+        )
+
+        for item in data:
+            all_records.append({
+                "indicator": indicator_name,
+                "date": item["data"],
+                "value": item["valor"],
+            })
 
     df = pd.DataFrame(all_records)
 
     if df.empty:
         raise ValueError("No data returned by BCB")
 
-    # XCom needs JSON-serializable values, so dates travel as ISO strings
-    df["date"] = pd.to_datetime(df["date"], format="%d/%m/%Y").dt.strftime("%Y-%m-%d")
+    df["date"] = (
+        pd.to_datetime(df["date"], format="%d/%m/%Y")
+        .dt.strftime("%Y-%m-%d")
+    )
+
     df["value"] = pd.to_numeric(df["value"], errors="coerce")
 
     df = df.dropna(subset=["date", "value"])
-    df = df.drop_duplicates(subset=["indicator", "date"])
+
+    df = df.drop_duplicates(
+        subset=["indicator", "date"],
+        keep="last",
+    )
 
     missing = sorted(set(INDICATORS) - set(df["indicator"]))
+
     if missing:
-        log.warning("No data for: %s", ", ".join(missing))
+        raise ValueError(
+            f"No data returned for indicators: {', '.join(missing)}"
+        )
 
     log.info("Collected %d indicator records", len(df))
-    ti.xcom_push(key="indicators_data", value=df.to_dict("records"))
 
+    ti.xcom_push(
+        key="indicators_data",
+        value=df.to_dict("records"),
+    )
 
 def get_brapi_stocks_data(ti):
     """Fetch the daily candles of each ticker from Brapi and push them to XCom."""
@@ -258,12 +309,14 @@ dag = DAG(
     template_searchpath=[os.path.join(os.path.dirname(__file__), "sql")],
 )
 
+
 fetch_indicators_task = PythonOperator(
     task_id="fetch_indicators_data",
     python_callable=get_bcb_indicators_data,
-    op_args=[20],  # BCB SGS accepts at most 20 values per request
+    op_args=[3],  # Fetch the last 3 months of BCB indicators
     dag=dag,
 )
+
 
 fetch_stocks_task = PythonOperator(
     task_id="fetch_stocks_data",
