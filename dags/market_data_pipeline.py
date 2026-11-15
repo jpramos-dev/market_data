@@ -313,7 +313,7 @@ dag = DAG(
 fetch_indicators_task = PythonOperator(
     task_id="fetch_indicators_data",
     python_callable=get_bcb_indicators_data,
-    op_args=[3],  # Fetch the last 3 months of BCB indicators
+    op_args=[6],  # Fetch the last 6 months of BCB indicators
     dag=dag,
 )
 
