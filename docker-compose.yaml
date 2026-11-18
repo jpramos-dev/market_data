@@ -71,6 +71,29 @@ services:
       start_period: 5s
     restart: always
 
+  dbt:
+    build:
+      context: ./dbt
+      dockerfile: Dockerfile
+    image: market-data-dbt:1.11.0
+    working_dir: /usr/app
+    profiles:
+      - tools
+    volumes:
+      - ./dbt:/usr/app
+      - ./.dbt:/root/.dbt
+    environment:
+      DBT_PROFILES_DIR: /root/.dbt
+      DBT_HOST: warehouse
+      DBT_PORT: "5432"
+      DBT_USER: ${WAREHOUSE_USER:-warehouse}
+      DBT_PASSWORD: ${WAREHOUSE_PASSWORD:?Set WAREHOUSE_PASSWORD in .env}
+      DBT_DBNAME: ${WAREHOUSE_DB:-market_data}
+      DBT_SCHEMA: public
+    depends_on:
+      warehouse:
+        condition: service_healthy
+
   airflow-apiserver:
     <<: *airflow-common
     command: api-server
@@ -139,3 +162,4 @@ services:
 volumes:
   postgres-db-volume:
   warehouse-db-volume:
+
