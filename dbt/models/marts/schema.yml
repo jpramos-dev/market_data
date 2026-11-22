@@ -1,0 +1,47 @@
+version: 2
+
+models:
+  - name: market_daily_dbt
+    description: >
+      Modelo consolidado com dados históricos das ações e indicadores
+      econômicos, incluindo retornos, taxas, dólar, IPCA e médias móveis.
+
+    columns:
+      - name: symbol
+        description: Código de negociação da ação.
+        data_tests:
+          - not_null
+
+      - name: trade_date
+        description: Data do pregão.
+        data_tests:
+          - not_null
+
+      - name: close
+        description: Preço de fechamento da ação.
+        data_tests:
+          - not_null
+
+      - name: daily_return_pct
+        description: Retorno percentual diário calculado sobre o adjusted_close.
+
+      - name: selic_daily_pct
+        description: Taxa Selic diária em percentual.
+
+      - name: selic_annual_pct
+        description: Taxa Selic anualizada em percentual.
+
+      - name: dolar
+        description: Cotação do dólar.
+
+      - name: ipca_month_pct
+        description: Variação mensal do IPCA em percentual.
+
+      - name: ipca_ref_date
+        description: Data de referência do IPCA.
+
+      - name: ma_7
+        description: Média móvel de 7 pregões do preço de fechamento.
+
+      - name: ma_20
+        description: Média móvel de 20 pregões do preço de fechamento.
