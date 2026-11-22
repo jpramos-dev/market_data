@@ -17,4 +17,5 @@ clean-targets:
 
 models:
   market_data:
-    +materialized: view
+    marts:
+      +materialized: view

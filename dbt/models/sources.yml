@@ -1,0 +1,15 @@
+
+version: 2
+
+sources:
+  - name: raw_market_data
+    description: "Tabelas originais carregadas pelo pipeline de ingestão."
+
+    schema: public
+
+    tables:
+      - name: stocks
+        description: "Histórico de cotações das ações."
+
+      - name: indicators
+        description: "Histórico dos indicadores econômicos."
