@@ -11,5 +11,37 @@ sources:
       - name: stocks
         description: "Histórico de cotações das ações."
 
+        columns:
+          - name: symbol
+            description: "Código de negociação da ação."
+            data_tests:
+              - not_null
+
+          - name: trade_date
+            description: "Data do pregão."
+            data_tests:
+              - not_null
+
+          - name: close
+            description: "Preço de fechamento da ação."
+            data_tests:
+              - not_null
+
       - name: indicators
         description: "Histórico dos indicadores econômicos."
+
+        columns:
+          - name: indicator
+            description: "Identificação do indicador econômico."
+            data_tests:
+              - not_null
+
+          - name: date
+            description: "Data de referência do indicador."
+            data_tests:
+              - not_null
+
+          - name: value
+            description: "Valor registrado para o indicador."
+            data_tests:
+              - not_null
