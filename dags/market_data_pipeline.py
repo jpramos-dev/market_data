@@ -21,6 +21,8 @@ from airflow.providers.postgres.hooks.postgres import PostgresHook
 from airflow.sdk import Variable
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from airflow.providers.docker.operators.docker import DockerOperator
+from docker.types import Mount
 
 log = logging.getLogger(__name__)
 
@@ -367,14 +369,77 @@ insert_stocks_task = PythonOperator(
     dag=dag,
 )
 
-create_views_task = SQLExecuteQueryOperator(
-    task_id="create_views",
-    conn_id=POSTGRES_CONN_ID,
-    sql="vw_market_daily.sql",
+dbt_run_task = DockerOperator(
+    task_id="dbt_run",
+    image="market-data-dbt:1.11.0",
+    command="run",
+    docker_url="tcp://docker-socket-proxy:2375",
+    network_mode="market_data_default",
+    working_dir="/usr/app",
+    mounts=[
+        Mount(
+            source=os.environ["DBT_PROJECT_HOST_PATH"],
+            target="/usr/app",
+            type="bind",
+        ),
+        Mount(
+            source=os.environ["DBT_PROFILES_HOST_PATH"],
+            target="/root/.dbt",
+            type="bind",
+        ),
+    ],
+    environment={
+        "DBT_PROFILES_DIR": "/root/.dbt",
+        "DBT_HOST": os.environ["DBT_HOST"],
+        "DBT_PORT": os.environ["DBT_PORT"],
+        "DBT_USER": os.environ["DBT_USER"],
+        "DBT_DBNAME": os.environ["DBT_DBNAME"],
+        "DBT_SCHEMA": os.environ["DBT_SCHEMA"],
+    },
+    private_environment={
+    "DBT_PASSWORD": os.environ["DBT_PASSWORD"],
+},
+    mount_tmp_dir=False,
+    auto_remove="success",
     dag=dag,
 )
 
-# Extract in parallel, make sure the tables exist, load in parallel, then build the views
+dbt_test_task = DockerOperator(
+    task_id="dbt_test",
+    image="market-data-dbt:1.11.0",
+    command="test",
+    docker_url="tcp://docker-socket-proxy:2375",
+    network_mode="market_data_default",
+    working_dir="/usr/app",
+    mounts=[
+        Mount(
+            source=os.environ["DBT_PROJECT_HOST_PATH"],
+            target="/usr/app",
+            type="bind",
+        ),
+        Mount(
+            source=os.environ["DBT_PROFILES_HOST_PATH"],
+            target="/root/.dbt",
+            type="bind",
+        ),
+    ],
+    environment={
+        "DBT_PROFILES_DIR": "/root/.dbt",
+        "DBT_HOST": os.environ["DBT_HOST"],
+        "DBT_PORT": os.environ["DBT_PORT"],
+        "DBT_USER": os.environ["DBT_USER"],
+        "DBT_DBNAME": os.environ["DBT_DBNAME"],
+        "DBT_SCHEMA": os.environ["DBT_SCHEMA"],
+    },
+    private_environment={
+    "DBT_PASSWORD": os.environ["DBT_PASSWORD"],
+},
+    mount_tmp_dir=False,
+    auto_remove="success",
+    dag=dag,
+)
+
+# Extract in parallel, create tables, load data, then build and test dbt models
 [fetch_indicators_task, fetch_stocks_task] >> create_table_task
 create_table_task >> [insert_indicators_task, insert_stocks_task]
-[insert_indicators_task, insert_stocks_task] >> create_views_task
+[insert_indicators_task, insert_stocks_task] >> dbt_run_task >> dbt_test_task

@@ -22,6 +22,15 @@ x-airflow-common:
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
     AIRFLOW_CONFIG: /opt/airflow/config/airflow.cfg
+    DOCKER_HOST: tcp://docker-socket-proxy:2375
+    DBT_HOST: warehouse
+    DBT_PORT: "5432"
+    DBT_USER: ${WAREHOUSE_USER:-warehouse}
+    DBT_PASSWORD: ${WAREHOUSE_PASSWORD:?Set WAREHOUSE_PASSWORD in .env}
+    DBT_DBNAME: ${WAREHOUSE_DB:-market_data}
+    DBT_SCHEMA: public
+    DBT_PROJECT_HOST_PATH: ${DBT_PROJECT_HOST_PATH:?Set DBT_PROJECT_HOST_PATH in .env}
+    DBT_PROFILES_HOST_PATH: ${DBT_PROFILES_HOST_PATH:?Set DBT_PROFILES_HOST_PATH in .env}
     # The connection and the Variable come from the environment, so nothing needs to be created in the UI
     AIRFLOW_CONN_MARKET_DATA_POSTGRES: postgres://${WAREHOUSE_USER:-warehouse}:${WAREHOUSE_PASSWORD:?Set WAREHOUSE_PASSWORD in .env}@warehouse:5432/${WAREHOUSE_DB:-market_data}
     AIRFLOW_VAR_BRAPI_TOKEN: ${BRAPI_TOKEN:?Set BRAPI_TOKEN in .env}
@@ -70,6 +79,16 @@ services:
       retries: 5
       start_period: 5s
     restart: always
+    
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    environment:
+      CONTAINERS: 1
+      IMAGES: 1
+      POST: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    restart: unless-stopped
 
   dbt:
     build:
@@ -122,6 +141,8 @@ services:
       start_period: 30s
     restart: always
     depends_on:
+      docker-socket-proxy:
+        condition: service_started
       <<: *airflow-common-depends-on
       airflow-init:
         condition: service_completed_successfully
