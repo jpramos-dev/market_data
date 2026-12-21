@@ -13,6 +13,7 @@ __pycache__/
 # gerados pelo Airflow
 logs/
 config/
+!streamlit/config/
 
 # dbt local credentials
 .dbt/
