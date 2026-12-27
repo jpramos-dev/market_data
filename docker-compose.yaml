@@ -46,6 +46,8 @@ x-airflow-common:
       condition: service_healthy
     warehouse:
       condition: service_healthy
+    warehouse-init:
+      condition: service_completed_successfully
 
 services:
   postgres:
@@ -79,7 +81,31 @@ services:
       retries: 5
       start_period: 5s
     restart: always
-    
+
+  warehouse-init:
+    image: postgres:16
+    environment:
+      PGHOST: warehouse
+      PGPORT: "5432"
+      PGUSER: ${WAREHOUSE_USER:-warehouse}
+      PGPASSWORD: ${WAREHOUSE_PASSWORD:?Set WAREHOUSE_PASSWORD in .env}
+      PGDATABASE: ${WAREHOUSE_DB:-market_data}
+      STREAMLIT_DB_PASSWORD: ${STREAMLIT_DB_PASSWORD:?Set STREAMLIT_DB_PASSWORD in .env}
+    volumes:
+      - ./scripts/init_warehouse.sql:/scripts/init_warehouse.sql:ro
+    command:
+      - sh
+      - -c
+      - |
+        psql -v ON_ERROR_STOP=1 \
+          -v streamlit_password="$$STREAMLIT_DB_PASSWORD" \
+          -v database_name="$$PGDATABASE" \
+          -f /scripts/init_warehouse.sql
+    depends_on:
+      warehouse:
+        condition: service_healthy
+    restart: "no"
+
   docker-socket-proxy:
     image: tecnativa/docker-socket-proxy:latest
     environment:
@@ -112,6 +138,8 @@ services:
     depends_on:
       warehouse:
         condition: service_healthy
+      warehouse-init:
+        condition: service_completed_successfully
 
   airflow-apiserver:
     <<: *airflow-common
@@ -196,6 +224,8 @@ services:
     depends_on:
       warehouse:
         condition: service_healthy
+      warehouse-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
 volumes:
