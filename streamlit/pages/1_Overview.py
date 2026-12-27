@@ -24,6 +24,15 @@ def get_overview_data():
     return load_market_data(query)
 
 
+def return_accent(value):
+    """Pick the metric-card accent from the actual sign of the return."""
+    if value > 0:
+        return "positive"
+    if value < 0:
+        return "negative"
+    return "neutral"
+
+
 def configure_chart(fig, height=380):
     fig.update_layout(
         template="plotly_dark",
@@ -201,8 +210,8 @@ with col3:
         render_metric_card(
             "TOP PERFORMER",
             best_asset["symbol"],
-            f"+{best_value:.2f}% daily return",
-            "positive",
+            f"{best_value:+.2f}% daily return",
+            return_accent(best_value),
         )
     else:
         render_metric_card(
@@ -218,8 +227,8 @@ with col4:
         render_metric_card(
             "LOWEST PERFORMER",
             worst_asset["symbol"],
-            f"{worst_value:.2f}% daily return",
-            "negative",
+            f"{worst_value:+.2f}% daily return",
+            return_accent(worst_value),
         )
     else:
         render_metric_card(
